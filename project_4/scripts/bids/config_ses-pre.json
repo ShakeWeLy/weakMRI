@@ -1,0 +1,41 @@
+{
+  "descriptions": [
+    {
+      "datatype": "anat",
+      "suffix": "T1w",
+      "criteria": {
+        "SeriesNumber": "1001",
+        "SeriesDescription": "t1_gre_fsp_3d_sag"
+      }
+    },
+    {
+      "datatype": "func",
+      "suffix": "bold",
+      "custom_entities": "task-rest",
+      "sidecar_changes": {
+        "TaskName": "rest"
+      },
+      "criteria": {
+        "SeriesNumber": "401",
+        "SeriesDescription": "epi_bold_cor_iso1.5_rs"
+      }
+    },
+    {
+      "datatype": "fmap",
+      "suffix": "epi",
+      "custom_entities": "dir-PA",
+      "criteria": {
+        "SeriesNumber": "501",
+        "SeriesDescription": "epi_bold_cor_iso1.5_PA"
+      }
+    },
+    {
+      "datatype": "dwi",
+      "suffix": "dwi",
+      "criteria": {
+        "SeriesNumber": "1501",
+        "SeriesDescription": "epi_dti100_D1.2_B3000_cor"
+      }
+    }
+  ]
+}

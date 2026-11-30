@@ -1,0 +1,53 @@
+# 默认：本仓库只跟踪 project_*/{scripts*,atlas,readme} 等轻量文件
+# 其余用 git add 显式添加；此处挡住常见大数据与无关目录
+
+# 根目录无关工程
+/3D Slicer*/
+/AFNI_learn/
+/BrainNet-Viewer/
+/GSP_StructuralDecouplingIndex-master/
+/MoME/
+/nnUNet/
+/nnUNet_data/
+/project_5;F/
+
+# Cursor / IDE（不进代码仓）
+.cursor/
+.vscode/
+
+# 各 project 内大数据与运行产物
+**/data/
+**/output/
+**/output_*/
+**/logs/
+**/nifti/
+**/qc/
+**/tmp*/
+**/connectome/
+**/preproc*/
+**/fMRI_DTI_both/
+**/fsc_analysis*/
+**/resources/
+**/SDI/
+**/导师汇报材料*/
+**/dwifslpreproc-tmp*/
+
+# 图谱：排除巨型压缩包与旧版完整 NMT/D99 树（数百 MB）
+**/*.tgz
+**/atlas/NMT_v2.0_*/
+**/atlas/D99_v2.0_dist/
+
+# 常见二进制 / 笔记本
+*.ipynb
+*.zip
+*.nii
+!**/atlas/**/*.nii.gz
+# 上面两行：禁止散落 .nii，但允许 atlas 下的 .nii.gz（p4/p5 轻量图）
+# p1/p2 的 NMT_v2.0 已整树忽略
+
+# Python / OS 垃圾
+**/__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+*.swp
