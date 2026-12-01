@@ -20,9 +20,32 @@
 # 输出:
 #   output/<ID>/bids/sub-<ID>/<ses>/{anat,dwi[,func,fmap]}/
 #   output/<ID>/config/config_<ses>.json
+
+# 先定路径（在 set -u / module 之前；部分环境下 BASH_SOURCE 会 unbound）
+_SELF="${BASH_SOURCE[0]:-$0}"
+SCRIPT_DIR="$(cd "$(dirname "${_SELF}")" && pwd)"
+unset _SELF
+
+# 工程根 = scripts/ 的上一级；若不像 project_4 则回退 $HOME/MRI/project_4
+_resolve_proj() {
+  local cand
+  cand="$(cd "${SCRIPT_DIR}/.." && pwd)"
+  if [ -d "${cand}/scripts" ] && { [ -d "${cand}/data" ] || [ -d "${cand}/output" ]; }; then
+    printf '%s\n' "${cand}"
+    return 0
+  fi
+  if [ -d "${HOME}/MRI/project_4/scripts" ]; then
+    printf '%s\n' "${HOME}/MRI/project_4"
+    return 0
+  fi
+  printf '%s\n' "${cand}"
+}
+PROJ="${PROJ:-$(_resolve_proj)}"
+
 set -euo pipefail
 
-# ---------- 服务器环境 ----------
+# ---------- 服务器环境（module 脚本常不兼容 nounset，短暂关闭 -u）----------
+set +u
 if ! command -v module >/dev/null 2>&1; then
   for f in /etc/profile.d/modules.sh /usr/share/Modules/init/bash; do
     [ -f "$f" ] && { # shellcheck disable=SC1090
@@ -33,9 +56,7 @@ if command -v module >/dev/null 2>&1; then
   module load dcm2niix/1.0.20230411 ancPython/1.1.0 2>/dev/null || \
     echo "WARN: module load 失败，使用当前 PATH" >&2
 fi
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJ="${PROJ:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
+set -u
 
 PART="${1:-${SUB:-${PART:-}}}"
 PART="${PART#sub-}"
