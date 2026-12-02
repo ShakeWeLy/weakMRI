@@ -269,6 +269,10 @@ fix_dwi_t1_one() {
   anat_ss="$(aw_pick "${aw}" '*_nsu.nii.gz')"
   [ -n "${anat_ss}" ] || anat_ss="$(aw_pick "${aw}" '*_ns.nii.gz')"
   t1mask="$(aw_pick "${aw}" '*_anat_mask.nii.gz')"
+  # animal_warper 有时只有 mask in std / 无 *_anat_mask；稍后可从 nsu 阈值生成
+  if [ -z "${t1mask}" ]; then
+    t1mask="$(aw_pick "${aw}" '*_mask*.nii.gz')"
+  fi
   aff="$(aw_pick "${aw}" '*_composite_linear_to_template.1D')"
   nlw="$(ls ${aw}/*_shft_WARP.nii.gz 2>/dev/null | head -1 || true)"
   base="${NMT_DIR}/NMT_v2.1_sym_05mm_SS.nii.gz"
@@ -357,23 +361,25 @@ fix_dwi_t1_one() {
       -1Dmatrix_apply dwi2t1.aff12.1D -prefix dwi_mask_in_t1.nii.gz -master BASE -final NN
     3dcalc -overwrite -a dwi_mask_in_t1.nii.gz -expr "step(a-0.5)" -prefix dwi_mask_in_t1_bin.nii.gz
 
-    # Dice
+    # Dice：优先 AW anat_mask；没有则用 nsu>0 当脑掩膜
     if [ -n "${t1mask}" ] && [ -f "${t1mask}" ]; then
       3dcalc -overwrite -a "${t1mask}" -expr "step(a)" -prefix t1_mask_bin.nii.gz
-      ov="$(3dBrickStat -non-zero -count -mask dwi_mask_in_t1_bin.nii.gz t1_mask_bin.nii.gz | awk '{print $1}')"
-      na="$(3dBrickStat -non-zero -count dwi_mask_in_t1_bin.nii.gz | awk '{print $1}')"
-      nb="$(3dBrickStat -non-zero -count t1_mask_bin.nii.gz | awk '{print $1}')"
-      dice="$(awk -v ov="${ov}" -v na="${na}" -v nb="${nb}" 'BEGIN{printf "%.4f", (na+nb)>0 ? 2*ov/(na+nb) : 0}')"
-      {
-        echo "overlap_voxels=${ov}"
-        echo "dwi_mask_voxels=${na}"
-        echo "t1_mask_voxels=${nb}"
-        echo "Dice_dwi_vs_t1=${dice}"
-      } | tee dice_dwi_t1.txt
-      log "  Dice_dwi_vs_t1=${dice}"
     else
-      echo "WARNING: 无 *_anat_mask.nii.gz，跳过 Dice" | tee dice_dwi_t1.txt
+      log "  无 anat_mask → 用 nsu>0 生成 t1_mask_bin"
+      3dcalc -overwrite -a "${anat_ss}" -expr "step(a)" -prefix t1_mask_bin.nii.gz
     fi
+    ov="$(3dBrickStat -non-zero -count -mask dwi_mask_in_t1_bin.nii.gz t1_mask_bin.nii.gz | awk '{print $1}')"
+    na="$(3dBrickStat -non-zero -count dwi_mask_in_t1_bin.nii.gz | awk '{print $1}')"
+    nb="$(3dBrickStat -non-zero -count t1_mask_bin.nii.gz | awk '{print $1}')"
+    dice="$(awk -v ov="${ov}" -v na="${na}" -v nb="${nb}" 'BEGIN{printf "%.4f", (na+nb)>0 ? 2*ov/(na+nb) : 0}')"
+    {
+      echo "overlap_voxels=${ov}"
+      echo "dwi_mask_voxels=${na}"
+      echo "t1_mask_voxels=${nb}"
+      echo "Dice_dwi_vs_t1=${dice}"
+      echo "t1_mask_source=${t1mask:-nsu_gt0}"
+    } | tee dice_dwi_t1.txt
+    log "  Dice_dwi_vs_t1=${dice}"
 
     if [ -n "${aff}" ] && [ -n "${nlw}" ] && [ -f "${base}" ]; then
       3dNwarpApply -overwrite -nwarp "${nlw} ${aff}" -source dti_fa_in_t1.nii.gz \
@@ -408,10 +414,23 @@ fix_dwi_t1_one() {
   fi
 
   if [ "${DO_CONN}" = "1" ]; then
-    log "  对齐后重跑连接组（DO_CONN=1）"
     ensure_ses_symlink "${id}" "${ses}"
-    rerun_conn_one "${id}" "${ses}" || \
-      log "  WARN: 连接组重跑失败（可稍后手动 STEPS=conn）"
+    local tracks
+    tracks="$(ls "${dwi}"/tracks_*.tck 2>/dev/null | head -1 || true)"
+    if [ -z "${tracks}" ]; then
+      log "  无 tracks → 先 STEPS=track 再 conn"
+      if [ "${DRY_RUN}" = "1" ]; then
+        log "  [DRY_RUN] FORCE=1 STEPS='track conn'"
+      else
+        FORCE=1 STEPS="track conn" SES_LIST="${ses}" \
+          bash "${SCRIPT_DIR}/run_macaque_full.sh" "${id}" || \
+          log "  WARN: track/conn 失败"
+      fi
+    else
+      log "  对齐后重跑连接组（DO_CONN=1）"
+      rerun_conn_one "${id}" "${ses}" || \
+        log "  WARN: 连接组重跑失败（可稍后手动 STEPS=conn）"
+    fi
   fi
 }
 
