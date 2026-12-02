@@ -67,6 +67,8 @@ DRY_RUN="${DRY_RUN:-0}"
 DO_CONN="${DO_CONN:-1}"
 DO_TCKINFO="${DO_TCKINFO:-1}"
 DO_QC="${DO_QC:-1}"
+# 缺 mean_b0/dwi_mask 时自动 STEPS=dwi 重生成（需 BIDS DWI + 较长时间）
+DO_DWI_IF_MISSING="${DO_DWI_IF_MISSING:-1}"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-8}"
 export AFNI_COMPRESSOR=GZIP
 
@@ -200,6 +202,36 @@ need_cmd() {
   }
 }
 
+list_dwi_inputs() {
+  local dwi="$1"
+  echo "  dwi 目录文件:"
+  ls -lah "${dwi}" 2>/dev/null | sed 's/^/    /' | head -40 || true
+  for f in mean_b0.nii.gz dti_fa.nii.gz dti_md.nii.gz dwi_mask.nii.gz fod_wm_norm.mif mean_b0.mif dwi_bias.mif; do
+    if [ -f "${dwi}/${f}" ]; then
+      echo "    OK  ${f}"
+    else
+      echo "    MISS ${f}"
+    fi
+  done
+}
+
+# 从 BIDS 重跑 MRtrix DWI 段（生成 mean_b0 / mask / FA）
+rerun_dwi_one() {
+  local id="$1" ses="$2"
+  ensure_ses_symlink "${id}" "${ses}"
+  log "  重跑 STEPS=dwi（FORCE=1）以补 mean_b0/dwi_mask: ${id}/${ses}"
+  if [ "${DRY_RUN}" = "1" ]; then
+    log "  [DRY_RUN] FORCE=1 STEPS=dwi SES_LIST=${ses} bash scripts/run_macaque_full.sh ${id}"
+    return 0
+  fi
+  if [ ! -f "${SCRIPT_DIR}/run_macaque_full.sh" ]; then
+    echo "ERROR: 无 run_macaque_full.sh" >&2
+    return 1
+  fi
+  FORCE=1 STEPS="dwi" SES_LIST="${ses}" \
+    bash "${SCRIPT_DIR}/run_macaque_full.sh" "${id}"
+}
+
 # ---------- 2) DWI–T1 QC ----------
 fix_dwi_t1_one() {
   local id="$1" ses="$2" ses_dir dwi qc aw anat_ss t1mask aff nlw base
@@ -210,12 +242,28 @@ fix_dwi_t1_one() {
   dwi="${ses_dir}/dwi"
   qc="${dwi}/align_aw"
   log "---- DWI-T1 QC ${id}/${ses} @ ${ses_dir}"
-  [ -f "${dwi}/mean_b0.nii.gz" ] && [ -f "${dwi}/dti_fa.nii.gz" ] && [ -f "${dwi}/dwi_mask.nii.gz" ] || {
-    echo "ERROR: 缺少 mean_b0 / dti_fa / dwi_mask" >&2
+  mkdir -p "${dwi}"
+
+  if [ ! -f "${dwi}/mean_b0.nii.gz" ] || [ ! -f "${dwi}/dti_fa.nii.gz" ] || [ ! -f "${dwi}/dwi_mask.nii.gz" ]; then
+    echo "ERROR: 缺少 mean_b0 / dti_fa / dwi_mask（常因 CLEAN 中间文件被删）" >&2
+    list_dwi_inputs "${dwi}"
+    if [ "${DO_DWI_IF_MISSING}" = "1" ]; then
+      rerun_dwi_one "${id}" "${ses}" || return 1
+      # 重解析（可能刚建出 ses 链接）
+      ses_dir="$(resolve_ses_dir "${id}" "${ses}")" || return 1
+      dwi="${ses_dir}/dwi"
+      qc="${dwi}/align_aw"
+    fi
+  fi
+  if [ ! -f "${dwi}/mean_b0.nii.gz" ] || [ ! -f "${dwi}/dti_fa.nii.gz" ] || [ ! -f "${dwi}/dwi_mask.nii.gz" ]; then
+    echo "ERROR: 重跑 dwi 后仍缺输入。请检查 BIDS:" >&2
+    echo "  ls ${OUT_ROOT0}/${id}/bids/sub-${id}/${ses}/dwi/" >&2
+    list_dwi_inputs "${dwi}"
     return 1
-  }
+  fi
   aw="$(find_aw_dir "${ses_dir}" "${id}")" || {
-    echo "ERROR: 缺少 anat_aw/*_nsu.nii.gz（打包目录通常没有，请在服务器 output 全量树上跑）" >&2
+    echo "ERROR: 缺少 anat_aw/*_nsu.nii.gz" >&2
+    echo "  可先: FORCE=1 STEPS=aw SES_LIST=${ses} bash scripts/run_macaque_full.sh ${id}" >&2
     return 1
   }
   anat_ss="$(aw_pick "${aw}" '*_nsu.nii.gz')"
@@ -383,7 +431,7 @@ main() {
   log "PROJ=${PROJ}"
   log "TCKINFO_JOBS=${TCKINFO_JOBS}"
   log "QC_JOBS=${QC_JOBS}"
-  log "DO_TCKINFO=${DO_TCKINFO} DO_QC=${DO_QC} DO_CONN=${DO_CONN} DRY_RUN=${DRY_RUN}"
+  log "DO_TCKINFO=${DO_TCKINFO} DO_QC=${DO_QC} DO_CONN=${DO_CONN} DO_DWI_IF_MISSING=${DO_DWI_IF_MISSING} DRY_RUN=${DRY_RUN}"
 
   local job id ses rc=0
 
