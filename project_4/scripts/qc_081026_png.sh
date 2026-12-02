@@ -200,6 +200,23 @@ qc_conn() {
     || log "WARN: 连接组出图失败 ${ses}"
 }
 
+# 同步到与 100308/150222 相同的标准路径，便于 pack / PPT 读取
+sync_std_paths() {
+  local ses="$1"
+  local o="${OUT_ROOT}/${ses}/qc_png"
+  local qc="${OUT_ROOT}/${ses}/qc"
+  local al="${OUT_ROOT}/${ses}/dwi/align_aw"
+  mkdir -p "${qc}" "${al}"
+  # AW / fMRI → qc/
+  [ -f "${o}/qc_aw_t1_on_nmt.png" ] && cp -f "${o}/qc_aw_t1_on_nmt.png" "${qc}/anat_t1_on_nmt.axi.png"
+  [ -f "${o}/qc_fmri_epi_on_t1.png" ] && cp -f "${o}/qc_fmri_epi_on_t1.png" "${qc}/func_epi_t1_before_ap.axi.png"
+  # DWI → align_aw/
+  [ -f "${o}/qc_b0_on_t1.png" ] && cp -f "${o}/qc_b0_on_t1.png" "${al}/qc_b0_on_t1.axi.png"
+  [ -f "${o}/qc_fa_on_t1.png" ] && cp -f "${o}/qc_fa_on_t1.png" "${al}/qc_fa_on_t1.axi.png"
+  [ -f "${o}/qc_dwimask_on_t1.png" ] && cp -f "${o}/qc_dwimask_on_t1.png" "${al}/qc_dwimask_on_t1.axi.png"
+  log "已同步标准路径 ${ses}: qc/ + dwi/align_aw/"
+}
+
 main() {
   need_py
   log "OUT_ROOT=${OUT_ROOT}  SES_LIST=${SES_LIST}"
@@ -213,9 +230,10 @@ main() {
     [ "${DO_DWI}" = "1" ] && qc_dwi "${ses}"
     [ "${DO_FC}" = "1" ] && qc_fc "${ses}"
     [ "${DO_CONN}" = "1" ] && qc_conn "${ses}"
+    sync_std_paths "${ses}"
   done
   log "完成。PNG 列表:"
-  find "${OUT_ROOT}" -type f -name 'qc_*.png' 2>/dev/null | sort
+  find "${OUT_ROOT}" -type f \( -name 'qc_*.png' -o -name 'anat_t1_on_nmt*.png' -o -name 'qc_fa_on_t1*.png' \) 2>/dev/null | sort
 }
 
 main "$@"

@@ -63,7 +63,20 @@ if [ -z "${AFF}" ] || [ -z "${NLW}" ]; then
   exit 1
 fi
 
-echo "ANAT_SS=${ANAT_SS}"
+# 关键：AW 输出偶发 RAI，而 DWI reor 为 LPI → 不统一则 Dice≈0
+# 对齐前把 T1 nsu / mask 重采样到 LPI，与 mean_b0_reor 一致
+ANAT_ORI=$(3dinfo -orient "${ANAT_SS}" | tr -d "\r")
+if [ "${ANAT_ORI}" != "LPI" ]; then
+  echo "NOTE: ANAT_SS orient=${ANAT_ORI} → resample to LPI for DWI-T1"
+  3dresample -overwrite -orient LPI -prefix ${QC}/anat_nsu_LPI.nii.gz -input "${ANAT_SS}"
+  ANAT_SS=${QC}/anat_nsu_LPI.nii.gz
+  if [ -n "${T1MASK}" ] && [ -f "${T1MASK}" ]; then
+    3dresample -overwrite -orient LPI -prefix ${QC}/anat_mask_LPI.nii.gz -input "${T1MASK}"
+    T1MASK=${QC}/anat_mask_LPI.nii.gz
+  fi
+fi
+
+echo "ANAT_SS=${ANAT_SS} orient=$(3dinfo -orient ${ANAT_SS})"
 echo "SEG=${SEG:-none}"
 echo "CHARM=${CHARM:-none}"
 
