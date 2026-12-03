@@ -149,7 +149,18 @@ mrstats \${CONN}/nodes_dwi_masked.mif -mask \${DWI}/dwi_mask.mif \
 echo "[3/6] ROI 重编号 ..." | tee -a "${LOG}"
 PY_RENUMBER="$(win_py_path "${SCRIPT_DIR}/09_connectome_renumber.py")"
 CONN_HOST_PY="$(win_py_path "${CONN_HOST}")"
-python "${PY_RENUMBER}" \
+# Windows/Git Bash：优先 python，其次 python3 / Anaconda
+if command -v python >/dev/null 2>&1; then
+  PYTHON_BIN=python
+elif command -v python3 >/dev/null 2>&1; then
+  PYTHON_BIN=python3
+elif [ -x "/f/Pydata/anacondai/python.exe" ]; then
+  PYTHON_BIN="/f/Pydata/anacondai/python.exe"
+else
+  echo "ERROR: 找不到 python/python3" >&2
+  exit 1
+fi
+"${PYTHON_BIN}" "${PY_RENUMBER}" \
   "${CONN_HOST_PY}" \
   --min-voxels "${MIN_VOXELS}" \
   --min-voxels-protect "${MIN_VOXELS_PROTECT}" \
@@ -219,7 +230,7 @@ docker_mrtrix tck2connectome \
   -force 2>&1 | tee -a "${LOG}"
 
 echo "[5/6] 摘要 ..." | tee -a "${LOG}"
-python - "$(win_py_path "${CONN_HOST}/connectome_count.csv")" <<'PY' 2>&1 | tee "${CONN_HOST}/connectome_summary.txt" | tee -a "${LOG}"
+"${PYTHON_BIN}" - "$(win_py_path "${CONN_HOST}/connectome_count.csv")" <<'PY' 2>&1 | tee "${CONN_HOST}/connectome_summary.txt" | tee -a "${LOG}"
 import sys
 from pathlib import Path
 import numpy as np
@@ -245,7 +256,7 @@ PY
 
 echo "[6/6] QC 图 ..." | tee -a "${LOG}"
 if [ "${SKIP_CONNECTOME_QC:-0}" != "1" ] && [ -f "${SCRIPT_DIR}/qc_connectome.py" ]; then
-  python "$(win_py_path "${SCRIPT_DIR}/qc_connectome.py")" \
+  "${PYTHON_BIN}" "$(win_py_path "${SCRIPT_DIR}/qc_connectome.py")" \
     --connectome "$(win_py_path "${CONN_HOST}/connectome_count.csv")" \
     --nodes "$(win_py_path "${CONN_HOST}/nodes.nii.gz")" \
     --fa "$(win_py_path "${DWI_DIR}/dti_fa.nii.gz")" \
