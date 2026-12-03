@@ -85,23 +85,54 @@ find_dwi_nii() {
   return 1
 }
 
-find_aw_dir() {
-  local ses_dir="$1" id="$2" aw
-  aw="$(first_file "${ses_dir}/anat_aw/sub-${id}_aw")"
-  [ -n "${aw}" ] && [ -d "${aw}" ] && { printf '%s\n' "${aw}"; return 0; }
-  aw="$(first_file "${ses_dir}/anat_aw/*_aw")"
-  [ -n "${aw}" ] && [ -d "${aw}" ] && { printf '%s\n' "${aw}"; return 0; }
-  return 1
-}
-
 find_nsu() {
   local aw="$1" cand
+  # 不要对目录用 ls|head（会误拿目录内文件名）
   for cand in "${aw}"/*_anat_nsu.nii.gz "${aw}"/*_anat_ns.nii.gz; do
     [ -f "${cand}" ] || continue
     [[ "$(basename "${cand}")" == *warp* ]] && continue
     printf '%s\n' "${cand}"
     return 0
   done
+  return 1
+}
+
+find_aw_dir() {
+  local ses_dir="$1" id="$2" ses="${3:-}" aw suffix d
+  # 1) 标准路径（目录本身，不要 first_file/ls）
+  aw="${ses_dir}/anat_aw/sub-${id}_aw"
+  if [ -d "${aw}" ] && find_nsu "${aw}" >/dev/null; then
+    printf '%s\n' "${aw}"
+    return 0
+  fi
+  # 2) 通配 *_aw
+  shopt -s nullglob
+  for aw in "${ses_dir}/anat_aw/"*_aw; do
+    [ -d "${aw}" ] || continue
+    if find_nsu "${aw}" >/dev/null; then
+      shopt -u nullglob
+      printf '%s\n' "${aw}"
+      return 0
+    fi
+  done
+  shopt -u nullglob
+  # 3) OUT_TAG 旁路
+  suffix="${ses#ses-}"
+  for d in \
+    "${SRC_ROOT}/${id}/${id}_${suffix}/anat_aw/sub-${id}_aw" \
+    "${SRC_ROOT}/${id}_${suffix}/anat_aw/sub-${id}_aw"
+  do
+    if [ -d "${d}" ] && find_nsu "${d}" >/dev/null; then
+      printf '%s\n' "${d}"
+      return 0
+    fi
+  done
+  # 4) 本 session 下任意 nsu
+  aw="$(find "${ses_dir}/anat_aw" -type f -name '*_anat_nsu.nii.gz' 2>/dev/null | head -1 || true)"
+  if [ -n "${aw}" ]; then
+    printf '%s\n' "$(dirname "${aw}")"
+    return 0
+  fi
   return 1
 }
 
@@ -210,7 +241,7 @@ run_qc_b0_in_t1() {
   dwi="${ses_dir}/dwi"
   qc="${dwi}/align_aw"
   mkdir -p "${qc}"
-  aw="$(find_aw_dir "${ses_dir}" "${id}")" || return 1
+  aw="$(find_aw_dir "${ses_dir}" "${id}" "${ses}")" || return 1
   anat_ss="$(find_nsu "${aw}")" || return 1
   aff="$(first_file "${aw}/*_composite_linear_to_template.1D")"
   nlw="$(first_file "${aw}/*_shft_WARP.nii.gz")"
@@ -292,26 +323,35 @@ process_one() {
     return 0
   fi
 
-  if ! dwi_nii="$(find_dwi_nii "${id}" "${ses}" "${ses_dir}")"; then
-    log "[缺 DWI NIfTI] ${id}/${ses}（无法重跑 mean_b0）"
+  local has_dwi=0 has_aw=0 aw_dir="" dwi_note="none" aw_note="none"
+  if dwi_nii="$(find_dwi_nii "${id}" "${ses}" "${ses_dir}")"; then
+    has_dwi=1
+    dwi_note="${dwi_nii}"
+  fi
+  if aw_dir="$(find_aw_dir "${ses_dir}" "${id}" "${ses}")"; then
+    has_aw=1
+    aw_note="${aw_dir}"
+  fi
+
+  if [ "${has_dwi}" != "1" ] && [ "${has_aw}" != "1" ]; then
+    log "[缺 DWI+AW] ${id}/${ses}"
+    record "${id}" "${ses}" "missing_dwi_and_aw" "${ses_dir}"
+    return 0
+  fi
+  if [ "${has_dwi}" != "1" ]; then
+    log "[缺 DWI NIfTI] ${id}/${ses}（有 AW=${aw_note}）"
     record "${id}" "${ses}" "missing_dwi_nii" "${ses_dir}"
     return 0
   fi
-
-  if ! find_aw_dir "${ses_dir}" "${id}" >/dev/null; then
-    log "[缺 AW] ${id}/${ses}"
+  if [ "${has_aw}" != "1" ]; then
+    log "[缺 AW/nsu] ${id}/${ses}（有 DWI=$(basename "${dwi_nii}")；anat_aw 可能被清掉）"
     record "${id}" "${ses}" "missing_aw" "${ses_dir}/anat_aw"
     return 0
   fi
-  if ! find_nsu "$(find_aw_dir "${ses_dir}" "${id}")" >/dev/null; then
-    log "[缺 nsu] ${id}/${ses} AW 无 *_anat_nsu.nii.gz"
-    record "${id}" "${ses}" "missing_nsu" "${ses_dir}/anat_aw"
-    return 0
-  fi
 
-  log "将处理 ${id}/${ses}  dwi=$(basename "${dwi_nii}")  mode=$([ "${FORCE_FULL}" = 1 ] && echo full || echo light)"
+  log "将处理 ${id}/${ses}  dwi=$(basename "${dwi_nii}")  aw=$(basename "${aw_dir}")  mode=$([ "${FORCE_FULL}" = 1 ] && echo full || echo light)"
   if [ "${DRY_RUN}" = "1" ]; then
-    record "${id}" "${ses}" "dry_run" "${dwi_nii}"
+    record "${id}" "${ses}" "dry_run" "${dwi_note} | ${aw_note}"
     return 0
   fi
 
@@ -319,6 +359,7 @@ process_one() {
   {
     echo "==== ${id} ${ses} ===="
     echo "dwi_nii=${dwi_nii}"
+    echo "aw_dir=${aw_dir}"
     if [ ! -f "${dwi}/mean_b0.nii.gz" ] || [ "${FORCE_FULL}" = "1" ]; then
       if [ "${FORCE_FULL}" = "1" ]; then
         make_mean_b0_full "${dwi}" "${dwi_nii}"
