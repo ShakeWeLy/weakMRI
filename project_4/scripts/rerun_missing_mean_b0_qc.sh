@@ -21,7 +21,7 @@ SES_LIST="${SES_LIST:-}"
 FORCE="${FORCE:-0}"          # 已有 mean_b0_in_t1 仍重做 QC
 FORCE_FULL="${FORCE_FULL:-0}" # 1=完整 denoise→CSD（慢，覆盖 FOD）
 DRY_RUN="${DRY_RUN:-0}"
-DO_CHAUFFEUR="${DO_CHAUFFEUR:-1}"
+DO_CHAUFFEUR="${DO_CHAUFFEUR:-0}"   # 无头服务器缺 Xvfb；PPT 用 mean_b0_in_t1 + Python overlay
 DO_NMT="${DO_NMT:-1}"
 MAKE_ZIP="${MAKE_ZIP:-1}"
 KEEP_TMP_DWI="${KEEP_TMP_DWI:-0}"
@@ -173,32 +173,107 @@ list_sessions() {
   done
 }
 
+find_bvec_bval() {
+  # stdout: "bvec<TAB>bval"；找不到则 return 1
+  local dwi_nii="$1" stem dir base cand_bvec cand_bval
+  stem="${dwi_nii%.nii.gz}"
+  dir="$(dirname "${dwi_nii}")"
+  base="$(basename "${stem}")"
+  for cand_bvec in \
+      "${stem}.bvec" \
+      "${dir}/${base}.bvec" \
+      "${dir}/bvecs" \
+      "${dir}/bvec"
+  do
+    [ -f "${cand_bvec}" ] || continue
+    for cand_bval in \
+        "${stem}.bval" \
+        "${dir}/${base}.bval" \
+        "${dir}/bvals" \
+        "${dir}/bval"
+    do
+      if [ -f "${cand_bval}" ]; then
+        printf '%s\t%s\n' "${cand_bvec}" "${cand_bval}"
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+# 若 dwi/ 里已有带梯度的 mif，直接抽 b0（不依赖 BIDS bvec）
+mean_b0_from_existing_mif() {
+  local dwi_dir="$1" mif
+  for mif in \
+      "${dwi_dir}/dwi_bias.mif" \
+      "${dwi_dir}/dwi_preproc.mif" \
+      "${dwi_dir}/dwi.mif" \
+      "${dwi_dir}/mean_b0.mif"
+  do
+    [ -f "${mif}" ] || continue
+    if [[ "$(basename "${mif}")" == "mean_b0.mif" ]]; then
+      mrconvert "${mif}" "${dwi_dir}/mean_b0.nii.gz" -force
+      return 0
+    fi
+    echo "从已有 $(basename "${mif}") 抽 mean_b0"
+    dwiextract "${mif}" "${dwi_dir}/_tmp_b0s.mif" -bzero -force
+    mrmath "${dwi_dir}/_tmp_b0s.mif" mean "${dwi_dir}/mean_b0.mif" -axis 3 -force
+    mrconvert "${dwi_dir}/mean_b0.mif" "${dwi_dir}/mean_b0.nii.gz" -force
+    [ "${KEEP_TMP_DWI}" = "1" ] || rm -f "${dwi_dir}/_tmp_b0s.mif"
+    return 0
+  done
+  return 1
+}
+
 # 轻量：只从 DWI NIfTI 抽 mean_b0（+必要时 mask），不碰 FOD
 make_mean_b0_light() {
-  local dwi_dir="$1" dwi_nii="$2" bvec bval
-  bvec="${dwi_nii%.nii.gz}.bvec"
-  bval="${dwi_nii%.nii.gz}.bval"
-  [ -f "${bvec}" ] && [ -f "${bval}" ] || { echo "ERROR: 缺 bvec/bval: ${dwi_nii}" >&2; return 1; }
+  local dwi_dir="$1" dwi_nii="$2" bvec bval grad
   mkdir -p "${dwi_dir}"
-  cd "${dwi_dir}"
-  mrconvert "${dwi_nii}" _tmp_dwi_for_b0.mif -fslgrad "${bvec}" "${bval}" -force
-  dwiextract _tmp_dwi_for_b0.mif _tmp_b0s.mif -bzero -force
-  mrmath _tmp_b0s.mif mean mean_b0.mif -axis 3 -force
-  mrconvert mean_b0.mif mean_b0.nii.gz -force
-  if [ ! -f dwi_mask.nii.gz ]; then
-    dwi2mask _tmp_dwi_for_b0.mif dwi_mask.mif -force
-    mrconvert dwi_mask.mif dwi_mask.nii.gz -force
+
+  if [ -f "${dwi_dir}/mean_b0.nii.gz" ]; then
+    echo "mean_b0.nii.gz 已存在"
+    return 0
+  fi
+  if [ -f "${dwi_dir}/mean_b0.mif" ]; then
+    mrconvert "${dwi_dir}/mean_b0.mif" "${dwi_dir}/mean_b0.nii.gz" -force
+    return 0
+  fi
+  if mean_b0_from_existing_mif "${dwi_dir}"; then
+    return 0
+  fi
+
+  if ! grad="$(find_bvec_bval "${dwi_nii}")"; then
+    echo "ERROR: 缺 bvec/bval（DWI=${dwi_nii}），且 dwi/ 无 dwi_bias.mif/mean_b0.mif" >&2
+    ls -la "$(dirname "${dwi_nii}")" >&2 || true
+    return 1
+  fi
+  bvec="$(printf '%s\n' "${grad}" | cut -f1)"
+  bval="$(printf '%s\n' "${grad}" | cut -f2)"
+  echo "使用梯度: ${bvec} | ${bval}"
+
+  mrconvert "${dwi_nii}" "${dwi_dir}/_tmp_dwi_for_b0.mif" -fslgrad "${bvec}" "${bval}" -force
+  dwiextract "${dwi_dir}/_tmp_dwi_for_b0.mif" "${dwi_dir}/_tmp_b0s.mif" -bzero -force
+  mrmath "${dwi_dir}/_tmp_b0s.mif" mean "${dwi_dir}/mean_b0.mif" -axis 3 -force
+  mrconvert "${dwi_dir}/mean_b0.mif" "${dwi_dir}/mean_b0.nii.gz" -force
+  if [ ! -f "${dwi_dir}/dwi_mask.nii.gz" ]; then
+    dwi2mask "${dwi_dir}/_tmp_dwi_for_b0.mif" "${dwi_dir}/dwi_mask.mif" -force
+    mrconvert "${dwi_dir}/dwi_mask.mif" "${dwi_dir}/dwi_mask.nii.gz" -force
   fi
   if [ "${KEEP_TMP_DWI}" != "1" ]; then
-    rm -f _tmp_dwi_for_b0.mif _tmp_b0s.mif
+    rm -f "${dwi_dir}/_tmp_dwi_for_b0.mif" "${dwi_dir}/_tmp_b0s.mif"
   fi
+  [ -f "${dwi_dir}/mean_b0.nii.gz" ] || { echo "ERROR: 未写出 mean_b0.nii.gz" >&2; return 1; }
 }
 
 # 完整 05（与 run_macaque_dti step_dwi 同序，保留 dwi_bias 便于以后）
 make_mean_b0_full() {
-  local dwi_dir="$1" dwi_nii="$2" bvec bval
-  bvec="${dwi_nii%.nii.gz}.bvec"
-  bval="${dwi_nii%.nii.gz}.bval"
+  local dwi_dir="$1" dwi_nii="$2" bvec bval grad
+  if ! grad="$(find_bvec_bval "${dwi_nii}")"; then
+    echo "ERROR: FORCE_FULL 需要 bvec/bval: ${dwi_nii}" >&2
+    return 1
+  fi
+  bvec="$(printf '%s\n' "${grad}" | cut -f1)"
+  bval="$(printf '%s\n' "${grad}" | cut -f2)"
   mkdir -p "${dwi_dir}"
   cd "${dwi_dir}"
   mrconvert "${dwi_nii}" dwi_raw.mif -fslgrad "${bvec}" "${bval}" -force
@@ -241,6 +316,15 @@ run_qc_b0_in_t1() {
   dwi="${ses_dir}/dwi"
   qc="${dwi}/align_aw"
   mkdir -p "${qc}"
+
+  if [ ! -f "${dwi}/mean_b0.nii.gz" ] && [ -f "${dwi}/mean_b0.mif" ]; then
+    mrconvert "${dwi}/mean_b0.mif" "${dwi}/mean_b0.nii.gz" -force
+  fi
+  [ -f "${dwi}/mean_b0.nii.gz" ] || {
+    echo "ERROR: QC 前仍无 ${dwi}/mean_b0.nii.gz" >&2
+    return 1
+  }
+
   aw="$(find_aw_dir "${ses_dir}" "${id}" "${ses}")" || return 1
   anat_ss="$(find_nsu "${aw}")" || return 1
   aff="$(first_file "${aw}/*_composite_linear_to_template.1D")"
@@ -261,6 +345,10 @@ run_qc_b0_in_t1() {
   [ -n "${t1mask}" ] && [ -f "${t1mask}" ] && mask_opt="-weight ${t1mask}"
 
   reorient_vol "${dwi}/mean_b0.nii.gz" "${qc}/mean_b0_reor.nii.gz" "${qc}"
+  [ -f "${qc}/mean_b0_reor.nii.gz" ] || {
+    echo "ERROR: reorient mean_b0 失败" >&2
+    return 1
+  }
   [ -f "${dwi}/dti_fa.nii.gz" ] && reorient_vol "${dwi}/dti_fa.nii.gz" "${qc}/dti_fa_reor.nii.gz" "${qc}"
   if [ -f "${dwi}/dwi_mask.nii.gz" ]; then
     reorient_vol "${dwi}/dwi_mask.nii.gz" "${qc}/dwi_mask_reor_raw.nii.gz" "${qc}"
@@ -276,6 +364,10 @@ run_qc_b0_in_t1() {
     -1Dmatrix_apply "${qc}/dwi2t1.aff12.1D" -prefix "${qc}/mean_b0_in_t1.nii.gz" \
     -master BASE -final wsinc5
   cat_matvec "${qc}/dwi2t1.aff12.1D" -I > "${qc}/t12dwi.aff12.1D"
+  [ -s "${qc}/dwi2t1.aff12.1D" ] && [ -f "${qc}/mean_b0_in_t1.nii.gz" ] || {
+    echo "ERROR: 3dAllineate 未写出 mean_b0_in_t1 / dwi2t1" >&2
+    return 1
+  }
 
   if [ -f "${qc}/dti_fa_reor.nii.gz" ]; then
     3dAllineate -overwrite -base "${anat_use}" -source "${qc}/dti_fa_reor.nii.gz" \
@@ -297,20 +389,18 @@ run_qc_b0_in_t1() {
       -prefix "${qc}/dti_fa_in_nmt.nii.gz"
   fi
   if [ "${DO_CHAUFFEUR}" = "1" ] && command -v @chauffeur_afni >/dev/null 2>&1; then
-    @chauffeur_afni -ulay "${anat_use}" -olay "${qc}/mean_b0_in_t1.nii.gz" \
-      -prefix "${qc}/qc_b0_on_t1" -set_dicom_xyz 0 -6 17 -opacity 4 -montx 3 -monty 1 \
-      -set_xhairs OFF -label_mode 1 -label_size 3 -do_clean || true
-    if [ -f "${qc}/dti_fa_in_t1.nii.gz" ]; then
-      @chauffeur_afni -ulay "${anat_use}" -olay "${qc}/dti_fa_in_t1.nii.gz" \
-        -prefix "${qc}/qc_fa_on_t1" -set_dicom_xyz 0 -6 17 -opacity 4 -montx 3 -monty 1 \
+    if command -v xvfb-run >/dev/null 2>&1; then
+      xvfb-run -a @chauffeur_afni -ulay "${anat_use}" -olay "${qc}/mean_b0_in_t1.nii.gz" \
+        -prefix "${qc}/qc_b0_on_t1" -set_dicom_xyz 0 -6 17 -opacity 4 -montx 3 -monty 1 \
         -set_xhairs OFF -label_mode 1 -label_size 3 -do_clean || true
+    else
+      echo "WARN: 无 xvfb-run，跳过 @chauffeur_afni（不影响 mean_b0_in_t1）"
     fi
   fi
   note_filled \
     "${dwi}/mean_b0.nii.gz" "${dwi}/mean_b0.mif" \
     "${qc}/mean_b0_in_t1.nii.gz" "${qc}/dwi2t1.aff12.1D" "${qc}/t12dwi.aff12.1D" \
-    "${qc}/dti_fa_in_t1.nii.gz" "${qc}/dwi_mask_in_t1_bin.nii.gz" "${qc}/dti_fa_in_nmt.nii.gz" \
-    "${qc}/qc_b0_on_t1.axi.png" "${qc}/qc_fa_on_t1.axi.png"
+    "${qc}/dti_fa_in_t1.nii.gz" "${qc}/dwi_mask_in_t1_bin.nii.gz" "${qc}/dti_fa_in_nmt.nii.gz"
 }
 
 process_one() {
@@ -356,7 +446,11 @@ process_one() {
   fi
 
   slog="${LOG_DIR}/${id}_${ses}_${STAMP}.log"
-  {
+  # 注意：process_one 常在 `if process_one` 里调用，bash 会忽略函数内 set -e。
+  # 必须用子 shell 重新打开 -e，否则 light/QC 失败仍会继续跑并污染旧 QC/空矩阵。
+  set +e
+  (
+    set -euo pipefail
     echo "==== ${id} ${ses} ===="
     echo "dwi_nii=${dwi_nii}"
     echo "aw_dir=${aw_dir}"
@@ -370,14 +464,17 @@ process_one() {
       echo "mean_b0 已存在，只重跑 QC"
     fi
     run_qc_b0_in_t1 "${id}" "${ses}" "${ses_dir}"
-  } >"${slog}" 2>&1
+  ) >"${slog}" 2>&1
+  rc=$?
+  set -e
 
-  if [ -f "${qc}/mean_b0_in_t1.nii.gz" ]; then
+  if [ "${rc}" -eq 0 ] && [ -f "${qc}/mean_b0_in_t1.nii.gz" ]; then
     log "OK ${id}/${ses}"
     record "${id}" "${ses}" "ok" "${qc}/mean_b0_in_t1.nii.gz"
   else
-    log "FAIL ${id}/${ses} 见 ${slog}"
+    log "FAIL ${id}/${ses} rc=${rc} 见 ${slog}"
     record "${id}" "${ses}" "fail" "${slog}"
+    # 失败时不要把旧 QC/空矩阵打进 zip
     return 1
   fi
 }
@@ -414,7 +511,7 @@ done
 log "汇总: ok/dry=${n_ok} skip=${n_skip} missing=${n_miss} fail=${n_fail}"
 log "manifest: ${MANIFEST}"
 
-if [ "${MAKE_ZIP}" = "1" ] && [ "${DRY_RUN}" != "1" ]; then
+if [ "${MAKE_ZIP}" = "1" ] && [ "${DRY_RUN}" != "1" ] && [ "${n_ok}" -gt 0 ]; then
   sort -u "${FILLED_LIST}" -o "${FILLED_LIST}"
   n_files="$(grep -c . "${FILLED_LIST}" || true)"
   if [ "${n_files}" != "0" ]; then
