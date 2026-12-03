@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# 对「有 FA/FOD、缺 mean_b0」的 session：从 BIDS/NIfTI DWI 补 mean_b0，再跑 b0/FA→T1
-# 默认轻量：不重算 FOD/CSD（保留已有 fod_wm_norm.mif）
+# 对「缺 mean_b0 / mean_b0_in_t1」的 session：用 AFNI 从 BIDS DWI+bval 抽 mean_b0，再 b0/FA→T1
+# 不依赖 MRtrix（idp01 上 pysurfer 旧 libstdc++ 会弄挂 ~/software/mrtrix3）
 #
 # 用法（服务器）:
 #   cd ~/MRI/project_4
 #   sed -i 's/\r$//' scripts/rerun_missing_mean_b0_qc.sh
 #   DRY_RUN=1 bash scripts/rerun_missing_mean_b0_qc.sh
 #   IDS="100308 150222" bash scripts/rerun_missing_mean_b0_qc.sh
-#   FORCE_FULL=1 IDS=100308 SES_LIST="ses-pre" bash ...   # 完整重跑 05（会覆盖 FOD）
+#   IDS="100308" SES_LIST="ses-pre" bash scripts/rerun_missing_mean_b0_qc.sh
 #
 set -euo pipefail
 
@@ -19,12 +19,13 @@ NMT_DIR="${NMT_DIR:-${PROJ}/atlas/NMT_v2.1_sym/NMT_v2.1_sym_05mm}"
 IDS="${IDS:-100308 150222}"
 SES_LIST="${SES_LIST:-}"
 FORCE="${FORCE:-0}"          # 已有 mean_b0_in_t1 仍重做 QC
-FORCE_FULL="${FORCE_FULL:-0}" # 1=完整 denoise→CSD（慢，覆盖 FOD）
+FORCE_FULL="${FORCE_FULL:-0}" # 已弃用（需 MRtrix）；非 0 直接报错
 DRY_RUN="${DRY_RUN:-0}"
 DO_CHAUFFEUR="${DO_CHAUFFEUR:-0}"   # 无头服务器缺 Xvfb；PPT 用 mean_b0_in_t1 + Python overlay
 DO_NMT="${DO_NMT:-1}"
 MAKE_ZIP="${MAKE_ZIP:-1}"
 KEEP_TMP_DWI="${KEEP_TMP_DWI:-0}"
+B0_THR="${B0_THR:-50}"       # bval < 此阈值视为 b0
 SESSION_ORIENT_REFIT="${SESSION_ORIENT_REFIT-RIP}"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-8}"
 
@@ -41,22 +42,23 @@ log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 record() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "${MANIFEST}"; }
 first_file() { ls $1 2>/dev/null | head -1 || true; }
 
-# ---------- tools ----------
+# ---------- tools（仅 AFNI） ----------
 load_tools() {
-  if ! command -v mrconvert >/dev/null 2>&1; then
-    if command -v module >/dev/null 2>&1; then
-      module load ancPython/1.1.0 2>/dev/null || true
-    fi
-    local MRTRIX_BIN="${MRTRIX_BIN:-${HOME}/software/mrtrix3/bin}"
-    [ -x "${MRTRIX_BIN}/mrconvert" ] && export PATH="${MRTRIX_BIN}:${PATH}"
+  if ! command -v module >/dev/null 2>&1; then
+    for f in /etc/profile.d/modules.sh /usr/share/Modules/init/bash; do
+      [ -f "$f" ] && { # shellcheck source=/dev/null
+        source "$f"; break; }
+    done
   fi
   if ! command -v 3dAllineate >/dev/null 2>&1; then
     if command -v module >/dev/null 2>&1; then
       module load afni/25.0.11 2>/dev/null || module load afni 2>/dev/null || true
     fi
   fi
-  command -v mrconvert >/dev/null 2>&1 || { echo "ERROR: 需要 MRtrix (mrconvert)" >&2; exit 1; }
   command -v 3dAllineate >/dev/null 2>&1 || { echo "ERROR: 需要 AFNI (3dAllineate)" >&2; exit 1; }
+  command -v 3dTstat >/dev/null 2>&1 || { echo "ERROR: 需要 AFNI (3dTstat)" >&2; exit 1; }
+  command -v 3dTcat >/dev/null 2>&1 || { echo "ERROR: 需要 AFNI (3dTcat)" >&2; exit 1; }
+  log "AFNI=$(command -v 3dAllineate)（不使用 MRtrix）"
 }
 load_tools
 
@@ -173,141 +175,77 @@ list_sessions() {
   done
 }
 
-find_bvec_bval() {
-  # stdout: "bvec<TAB>bval"；找不到则 return 1
-  local dwi_nii="$1" stem dir base cand_bvec cand_bval
+find_bval() {
+  local dwi_nii="$1" stem dir base cand
   stem="${dwi_nii%.nii.gz}"
   dir="$(dirname "${dwi_nii}")"
   base="$(basename "${stem}")"
-  for cand_bvec in \
-      "${stem}.bvec" \
-      "${dir}/${base}.bvec" \
-      "${dir}/bvecs" \
-      "${dir}/bvec"
-  do
-    [ -f "${cand_bvec}" ] || continue
-    for cand_bval in \
-        "${stem}.bval" \
-        "${dir}/${base}.bval" \
-        "${dir}/bvals" \
-        "${dir}/bval"
-    do
-      if [ -f "${cand_bval}" ]; then
-        printf '%s\t%s\n' "${cand_bvec}" "${cand_bval}"
-        return 0
-      fi
-    done
-  done
-  return 1
-}
-
-# 若 dwi/ 里已有带梯度的 mif，直接抽 b0（不依赖 BIDS bvec）
-mean_b0_from_existing_mif() {
-  local dwi_dir="$1" mif
-  for mif in \
-      "${dwi_dir}/dwi_bias.mif" \
-      "${dwi_dir}/dwi_preproc.mif" \
-      "${dwi_dir}/dwi.mif" \
-      "${dwi_dir}/mean_b0.mif"
-  do
-    [ -f "${mif}" ] || continue
-    if [[ "$(basename "${mif}")" == "mean_b0.mif" ]]; then
-      mrconvert "${mif}" "${dwi_dir}/mean_b0.nii.gz" -force
+  for cand in "${stem}.bval" "${dir}/${base}.bval" "${dir}/bvals" "${dir}/bval"; do
+    if [ -f "${cand}" ]; then
+      printf '%s\n' "${cand}"
       return 0
     fi
-    echo "从已有 $(basename "${mif}") 抽 mean_b0"
-    dwiextract "${mif}" "${dwi_dir}/_tmp_b0s.mif" -bzero -force
-    mrmath "${dwi_dir}/_tmp_b0s.mif" mean "${dwi_dir}/mean_b0.mif" -axis 3 -force
-    mrconvert "${dwi_dir}/mean_b0.mif" "${dwi_dir}/mean_b0.nii.gz" -force
-    [ "${KEEP_TMP_DWI}" = "1" ] || rm -f "${dwi_dir}/_tmp_b0s.mif"
-    return 0
   done
   return 1
 }
 
-# 轻量：只从 DWI NIfTI 抽 mean_b0（+必要时 mask），不碰 FOD
+# AFNI：按 bval 抽 b≈0 体积并平均 → mean_b0.nii.gz（可选 3dAutomask）
 make_mean_b0_light() {
-  local dwi_dir="$1" dwi_nii="$2" bvec bval grad
+  local dwi_dir="$1" dwi_nii="$2" bval b0_idx n_b0 tmp_b0s
   mkdir -p "${dwi_dir}"
 
   if [ -f "${dwi_dir}/mean_b0.nii.gz" ]; then
     echo "mean_b0.nii.gz 已存在"
     return 0
   fi
-  if [ -f "${dwi_dir}/mean_b0.mif" ]; then
-    mrconvert "${dwi_dir}/mean_b0.mif" "${dwi_dir}/mean_b0.nii.gz" -force
-    return 0
-  fi
-  if mean_b0_from_existing_mif "${dwi_dir}"; then
-    return 0
-  fi
 
-  if ! grad="$(find_bvec_bval "${dwi_nii}")"; then
-    echo "ERROR: 缺 bvec/bval（DWI=${dwi_nii}），且 dwi/ 无 dwi_bias.mif/mean_b0.mif" >&2
+  if ! bval="$(find_bval "${dwi_nii}")"; then
+    echo "ERROR: 缺 bval（DWI=${dwi_nii}）" >&2
     ls -la "$(dirname "${dwi_nii}")" >&2 || true
     return 1
   fi
-  bvec="$(printf '%s\n' "${grad}" | cut -f1)"
-  bval="$(printf '%s\n' "${grad}" | cut -f2)"
-  echo "使用梯度: ${bvec} | ${bval}"
 
-  mrconvert "${dwi_nii}" "${dwi_dir}/_tmp_dwi_for_b0.mif" -fslgrad "${bvec}" "${bval}" -force
-  dwiextract "${dwi_dir}/_tmp_dwi_for_b0.mif" "${dwi_dir}/_tmp_b0s.mif" -bzero -force
-  mrmath "${dwi_dir}/_tmp_b0s.mif" mean "${dwi_dir}/mean_b0.mif" -axis 3 -force
-  mrconvert "${dwi_dir}/mean_b0.mif" "${dwi_dir}/mean_b0.nii.gz" -force
-  if [ ! -f "${dwi_dir}/dwi_mask.nii.gz" ]; then
-    dwi2mask "${dwi_dir}/_tmp_dwi_for_b0.mif" "${dwi_dir}/dwi_mask.mif" -force
-    mrconvert "${dwi_dir}/dwi_mask.mif" "${dwi_dir}/dwi_mask.nii.gz" -force
+  # AFNI 子砖 0-based；b < B0_THR 视为 b0
+  b0_idx="$(awk -v thr="${B0_THR}" '{
+    n=0
+    for (i=1; i<=NF; i++) {
+      if (($i+0) < thr) {
+        if (n++) printf ","
+        printf "%d", i-1
+      }
+    }
+  }' "${bval}")"
+  n_b0="$(awk -v thr="${B0_THR}" '{
+    n=0; for (i=1; i<=NF; i++) if (($i+0)<thr) n++; print n
+  }' "${bval}")"
+  [ -n "${b0_idx}" ] && [ "${n_b0}" -gt 0 ] || {
+    echo "ERROR: ${bval} 中无 b<${B0_THR} 的体积" >&2
+    return 1
+  }
+  echo "AFNI 抽 mean_b0: ${n_b0} 个 b0 体积 [${b0_idx}] <- $(basename "${dwi_nii}")"
+
+  tmp_b0s="${dwi_dir}/_tmp_b0s.nii.gz"
+  rm -f "${tmp_b0s}" "${dwi_dir}/mean_b0.nii.gz"
+  # shellcheck disable=SC2086
+  3dTcat -overwrite -prefix "${tmp_b0s}" "${dwi_nii}[${b0_idx}]"
+  if [ "${n_b0}" = "1" ]; then
+    3dcopy -overwrite "${tmp_b0s}" "${dwi_dir}/mean_b0.nii.gz"
+  else
+    3dTstat -overwrite -mean -prefix "${dwi_dir}/mean_b0.nii.gz" "${tmp_b0s}"
   fi
-  if [ "${KEEP_TMP_DWI}" != "1" ]; then
-    rm -f "${dwi_dir}/_tmp_dwi_for_b0.mif" "${dwi_dir}/_tmp_b0s.mif"
+  [ "${KEEP_TMP_DWI}" = "1" ] || rm -f "${tmp_b0s}"
+
+  if [ ! -f "${dwi_dir}/dwi_mask.nii.gz" ] && command -v 3dAutomask >/dev/null 2>&1; then
+    3dAutomask -overwrite -prefix "${dwi_dir}/dwi_mask.nii.gz" "${dwi_dir}/mean_b0.nii.gz" || true
   fi
+
   [ -f "${dwi_dir}/mean_b0.nii.gz" ] || { echo "ERROR: 未写出 mean_b0.nii.gz" >&2; return 1; }
+  echo "OK mean_b0: $(ls -lh "${dwi_dir}/mean_b0.nii.gz" | awk '{print $5,$NF}')"
 }
 
-# 完整 05（与 run_macaque_dti step_dwi 同序，保留 dwi_bias 便于以后）
 make_mean_b0_full() {
-  local dwi_dir="$1" dwi_nii="$2" bvec bval grad
-  if ! grad="$(find_bvec_bval "${dwi_nii}")"; then
-    echo "ERROR: FORCE_FULL 需要 bvec/bval: ${dwi_nii}" >&2
-    return 1
-  fi
-  bvec="$(printf '%s\n' "${grad}" | cut -f1)"
-  bval="$(printf '%s\n' "${grad}" | cut -f2)"
-  mkdir -p "${dwi_dir}"
-  cd "${dwi_dir}"
-  mrconvert "${dwi_nii}" dwi_raw.mif -fslgrad "${bvec}" "${bval}" -force
-  dwidenoise dwi_raw.mif dwi_denoised.mif -noise dwi_noise.mif -force
-  mrdegibbs dwi_denoised.mif dwi_unring.mif -force
-  dwibiascorrect ants dwi_unring.mif dwi_bias.mif -bias bias_field.mif -force
-  dwi2mask dwi_bias.mif dwi_mask_raw.mif -force
-  dwiextract dwi_bias.mif b0s.mif -bzero -force
-  mrmath b0s.mif mean mean_b0.mif -axis 3 -force
-  local b0_med thr
-  b0_med="$(mrstats mean_b0.mif -mask dwi_mask_raw.mif -output median | tr -d '\r')"
-  thr="$(awk -v m="${b0_med}" -v f="${MASK_THR_FRAC:-0.50}" 'BEGIN { printf "%.8f", m*f }')"
-  mrcalc mean_b0.mif "${thr}" -gt dwi_mask_raw.mif -mult dwi_mask_b0thr.mif -force
-  maskfilter dwi_mask_b0thr.mif erode dwi_mask_erode.mif -npass "${MASK_OPEN_NPASS:-3}" -force
-  maskfilter dwi_mask_erode.mif dilate dwi_mask_open.mif -npass "${MASK_OPEN_NPASS:-3}" -force
-  maskfilter dwi_mask_open.mif connect dwi_mask_cc.mif -largest -force
-  maskfilter dwi_mask_cc.mif dilate dwi_mask_dil.mif -npass 2 -force
-  maskfilter dwi_mask_dil.mif erode dwi_mask_tight.mif -npass 2 -force
-  mrconvert dwi_mask_tight.mif dwi_mask.mif -datatype bit -force
-  dwi2tensor dwi_bias.mif dti_tensor.mif -mask dwi_mask.mif -force
-  tensor2metric dti_tensor.mif -fa dti_fa.mif -adc dti_md.mif -ad dti_ad.mif -rd dti_rd.mif -vector dti_vec.mif -force
-  dwi2response dhollander dwi_bias.mif response_wm.txt response_gm.txt response_csf.txt \
-    -voxels response_voxels.mif -mask dwi_mask.mif -force
-  dwi2fod msmt_csd dwi_bias.mif response_wm.txt fod_wm.mif response_gm.txt fod_gm.mif \
-    response_csf.txt fod_csf.mif -mask dwi_mask.mif -force
-  mtnormalise fod_wm.mif fod_wm_norm.mif fod_gm.mif fod_gm_norm.mif fod_csf.mif fod_csf_norm.mif \
-    -mask dwi_mask.mif -force
-  local f
-  for f in dti_fa dti_md dti_ad dti_rd dwi_mask mean_b0; do
-    mrconvert "${f}.mif" "${f}.nii.gz" -force
-  done
-  rm -f dwi_raw.mif dwi_denoised.mif dwi_unring.mif dwi_noise.mif b0s.mif fod_wm.mif fod_gm.mif \
-        fod_csf.mif dti_tensor.mif dti_vec.mif bias_field.mif response_voxels.mif \
-        dwi_mask_b0thr.mif dwi_mask_erode.mif dwi_mask_open.mif dwi_mask_cc.mif dwi_mask_dil.mif
+  echo "ERROR: FORCE_FULL 需要 MRtrix；本机请用默认 AFNI light（不要设 FORCE_FULL=1）" >&2
+  return 1
 }
 
 run_qc_b0_in_t1() {
@@ -317,9 +255,6 @@ run_qc_b0_in_t1() {
   qc="${dwi}/align_aw"
   mkdir -p "${qc}"
 
-  if [ ! -f "${dwi}/mean_b0.nii.gz" ] && [ -f "${dwi}/mean_b0.mif" ]; then
-    mrconvert "${dwi}/mean_b0.mif" "${dwi}/mean_b0.nii.gz" -force
-  fi
   [ -f "${dwi}/mean_b0.nii.gz" ] || {
     echo "ERROR: QC 前仍无 ${dwi}/mean_b0.nii.gz" >&2
     return 1
@@ -398,7 +333,7 @@ run_qc_b0_in_t1() {
     fi
   fi
   note_filled \
-    "${dwi}/mean_b0.nii.gz" "${dwi}/mean_b0.mif" \
+    "${dwi}/mean_b0.nii.gz" \
     "${qc}/mean_b0_in_t1.nii.gz" "${qc}/dwi2t1.aff12.1D" "${qc}/t12dwi.aff12.1D" \
     "${qc}/dti_fa_in_t1.nii.gz" "${qc}/dwi_mask_in_t1_bin.nii.gz" "${qc}/dti_fa_in_nmt.nii.gz"
 }
@@ -439,7 +374,12 @@ process_one() {
     return 0
   fi
 
-  log "将处理 ${id}/${ses}  dwi=$(basename "${dwi_nii}")  aw=$(basename "${aw_dir}")  mode=$([ "${FORCE_FULL}" = 1 ] && echo full || echo light)"
+  log "将处理 ${id}/${ses}  dwi=$(basename "${dwi_nii}")  aw=$(basename "${aw_dir}")  mode=afni_light"
+  if [ "${FORCE_FULL}" = "1" ]; then
+    log "[拒绝] FORCE_FULL 需 MRtrix，本脚本仅 AFNI light"
+    record "${id}" "${ses}" "fail" "FORCE_FULL_disabled_use_AFNI_light"
+    return 1
+  fi
   if [ "${DRY_RUN}" = "1" ]; then
     record "${id}" "${ses}" "dry_run" "${dwi_note} | ${aw_note}"
     return 0
@@ -454,12 +394,9 @@ process_one() {
     echo "==== ${id} ${ses} ===="
     echo "dwi_nii=${dwi_nii}"
     echo "aw_dir=${aw_dir}"
-    if [ ! -f "${dwi}/mean_b0.nii.gz" ] || [ "${FORCE_FULL}" = "1" ]; then
-      if [ "${FORCE_FULL}" = "1" ]; then
-        make_mean_b0_full "${dwi}" "${dwi_nii}"
-      else
-        make_mean_b0_light "${dwi}" "${dwi_nii}"
-      fi
+    echo "backend=AFNI (no MRtrix)"
+    if [ ! -f "${dwi}/mean_b0.nii.gz" ]; then
+      make_mean_b0_light "${dwi}" "${dwi_nii}"
     else
       echo "mean_b0 已存在，只重跑 QC"
     fi
@@ -535,4 +472,8 @@ if [ "${MAKE_ZIP}" = "1" ] && [ "${DRY_RUN}" != "1" ] && [ "${n_ok}" -gt 0 ]; th
   fi
 fi
 log "完成"
-printf '%s\n' "${ZIP_OUT}"
+if [ -f "${ZIP_OUT}" ]; then
+  printf '%s\n' "${ZIP_OUT}"
+else
+  log "无 zip（fail 或不打包）"
+fi
