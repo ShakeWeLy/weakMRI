@@ -178,9 +178,36 @@ fill_one() {
     return 0
   fi
 
-  if [ ! -f "${mean_b0}" ]; then
-    log "[缺输入] ${id}/${ses} 无 mean_b0.nii.gz（需先 05）"
+  # 兼容只留了 .mif 的目录：自动 mrconvert → nii.gz
+  if [ ! -f "${mean_b0}" ] && [ -f "${dwi}/mean_b0.mif" ]; then
+    if command -v mrconvert >/dev/null 2>&1; then
+      if [ "${DRY_RUN}" = "1" ]; then
+        log "[DRY] ${id}/${ses} 可由 mean_b0.mif → nii.gz"
+      else
+        log "mrconvert ${id}/${ses} mean_b0.mif → nii.gz"
+        mrconvert "${dwi}/mean_b0.mif" "${mean_b0}" -force
+      fi
+    fi
+  fi
+  if [ ! -f "${fa}" ] && [ -f "${dwi}/dti_fa.mif" ] && command -v mrconvert >/dev/null 2>&1; then
+    if [ "${DRY_RUN}" != "1" ]; then
+      mrconvert "${dwi}/dti_fa.mif" "${fa}" -force
+    fi
+  fi
+  if [ ! -f "${mask}" ] && [ -f "${dwi}/dwi_mask.mif" ] && command -v mrconvert >/dev/null 2>&1; then
+    if [ "${DRY_RUN}" != "1" ]; then
+      mrconvert "${dwi}/dwi_mask.mif" "${mask}" -force
+    fi
+  fi
+
+  if [ ! -f "${mean_b0}" ] && { [ "${DRY_RUN}" != "1" ] || [ ! -f "${dwi}/mean_b0.mif" ]; }; then
+    log "[缺输入] ${id}/${ses} 无 mean_b0.nii.gz/.mif（需先 05）"
     record "${id}" "${ses}" "missing_mean_b0" "${dwi}"
+    return 0
+  fi
+  if [ "${DRY_RUN}" = "1" ] && [ ! -f "${mean_b0}" ] && [ -f "${dwi}/mean_b0.mif" ]; then
+    log "补跑(DRY) ${id}/${ses}  b0→T1（将先 mrconvert mean_b0.mif）"
+    record "${id}" "${ses}" "dry_run_would_fill" "${dwi}/mean_b0.mif"
     return 0
   fi
 
