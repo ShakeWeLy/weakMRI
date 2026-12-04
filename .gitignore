@@ -17,6 +17,7 @@
 
 # 各 project 内大数据与运行产物
 **/data/
+**/docs/
 **/output/
 **/output_*/
 **/logs/
@@ -29,6 +30,7 @@
 **/fsc_analysis*/
 **/resources/
 **/SDI/
+**/_packed_results
 **/导师汇报材料*/
 **/dwifslpreproc-tmp*/
 
