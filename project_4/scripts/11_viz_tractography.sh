@@ -4,8 +4,9 @@
 #
 # 服务器（idp01）：
 #   cd ~/MRI/project_4
-#   bash scripts/11_viz_tractography.sh                     # 全部个体/时间点
+#   bash scripts/11_viz_tractography.sh                     # 全部个体/时间点（已有结果覆盖重跑）
 #   SUBJ=081026 SES=ses-post2p5m bash scripts/11_viz_tractography.sh
+#   FORCE=0 bash ...                                        # 跳过已有 viz 的 session
 # 本地（有 tck 时）：
 #   SRC_ROOT=/f/MRI/project_4/output PYTHON=/f/Pydata/anacondai/python.exe \
 #     bash project_4/scripts/11_viz_tractography.sh
@@ -30,7 +31,7 @@ NO_AXES="${NO_AXES:-0}"
 SUBJ="${SUBJ:-}"
 SES="${SES:-}"
 OUT_ROOT="${OUT_ROOT:-}"   # 空=输出到各 dwi/viz/；否则 $OUT_ROOT/<subj>/<ses>/
-FORCE="${FORCE:-0}"
+FORCE="${FORCE:-1}"            # 默认覆盖重跑已有 viz；FORCE=0 才跳过已有的
 AUTO_PACK="${AUTO_PACK:-1}"     # 画图全部完成后自动打包（pack_viz_results.sh）
 LOG="${LOG:-${SRC_ROOT}/viz_batch_$(date +%Y%m%d_%H%M%S).log}"
 SUMMARY="${SUMMARY:-${SRC_ROOT}/viz_batch_summary.csv}"
