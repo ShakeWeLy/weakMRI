@@ -116,7 +116,8 @@ for d in "${DIRS[@]}"; do
   if [ "${EDL}" = "1" ]; then cmd+=(--edl); fi
   if [ "${NO_AXES}" = "1" ]; then cmd+=(--no-axes); fi
 
-  if "${RUN[@]}" "${cmd[@]}" >> "${LOG}" 2>&1; then
+  # ${RUN[@]+...}：RUN 为空数组时避免旧 bash + set -u 报 unbound variable
+  if ${RUN[@]+"${RUN[@]}"} "${cmd[@]}" >> "${LOG}" 2>&1; then
     echo "${subj},${ses},${f},OK,${out}" >> "${SUMMARY}"
     n_ok=$((n_ok + 1))
   else
