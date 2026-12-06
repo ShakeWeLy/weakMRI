@@ -64,17 +64,20 @@ if [ -z "${AFF}" ] || [ -z "${NLW}" ]; then
 fi
 
 # 关键：AW 输出偶发 RAI，而 DWI reor 为 LPI → 不统一则 Dice≈0
-# 对齐前把 T1 nsu / mask 重采样到 LPI，与 mean_b0_reor 一致
+# 对齐前把 T1 nsu 重采样到 LPI，与 mean_b0_reor 一致。
+# AW 的 *_anat_mask 是将 NMT brainmask 逆变换到原生空间得到的；个别 session 的
+# 逆变换会膨胀该 mask，导致 DWI/T1 Dice 失真。改用已去颅骨 ANAT_SS 派生的独立
+# automask，供 DWI 配准权重、Dice 和反向 overlay 共用。
 ANAT_ORI=$(3dinfo -orient "${ANAT_SS}" | tr -d "\r")
 if [ "${ANAT_ORI}" != "LPI" ]; then
   echo "NOTE: ANAT_SS orient=${ANAT_ORI} → resample to LPI for DWI-T1"
   3dresample -overwrite -orient LPI -prefix ${QC}/anat_nsu_LPI.nii.gz -input "${ANAT_SS}"
   ANAT_SS=${QC}/anat_nsu_LPI.nii.gz
-  if [ -n "${T1MASK}" ] && [ -f "${T1MASK}" ]; then
-    3dresample -overwrite -orient LPI -prefix ${QC}/anat_mask_LPI.nii.gz -input "${T1MASK}"
-    T1MASK=${QC}/anat_mask_LPI.nii.gz
-  fi
 fi
+
+T1MASK=${QC}/anat_mask_dwiqc.nii.gz
+3dAutomask -overwrite -prefix "${T1MASK}" "${ANAT_SS}"
+echo "DWI QC T1 mask=${T1MASK} (3dAutomask from skull-stripped T1)"
 
 echo "ANAT_SS=${ANAT_SS} orient=$(3dinfo -orient ${ANAT_SS})"
 echo "SEG=${SEG:-none}"
@@ -173,6 +176,11 @@ if [ -n "${T1MASK}" ] && [ -f "${T1MASK}" ]; then
     echo "Dice_dwi_vs_t1=${dice}"
   } | tee ${QC}/dice_dwi_t1.txt
   echo "Dice(DWI mask, T1 mask)=${dice}"
+  min_dice="${DWI_QC_MIN_DICE:-0.10}"
+  if [ "$(awk -v d="${dice}" -v m="${min_dice}" "BEGIN {print (d < m) ? 1 : 0}")" = "1" ]; then
+    echo "ERROR: DWI/T1 Dice ${dice} is below DWI_QC_MIN_DICE=${min_dice}; stopping before NMT propagation." >&2
+    exit 20
+  fi
 else
   echo "WARNING: 无 T1 mask，跳过 Dice" >&2
 fi

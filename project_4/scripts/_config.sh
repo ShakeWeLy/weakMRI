@@ -144,6 +144,7 @@ docker_afni() {
     -e B0_MAX="${B0_MAX}" \
     -e ERRTS_STEM="${ERRTS_STEM:-}" \
     -e REUSE_DWI_ALIGN_FROM="${REUSE_DWI_ALIGN_FROM:-}" \
+    -e DWI_QC_MIN_DICE="${DWI_QC_MIN_DICE:-0.10}" \
     -e N_SELECT="${N_SELECT}" \
     -e ATLAS="${ATLAS:-D99}" \
     -e ATLAS_LEVEL="${ATLAS_LEVEL:-0}" \
