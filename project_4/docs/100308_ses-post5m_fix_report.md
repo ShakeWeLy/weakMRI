@@ -167,6 +167,8 @@
 | `qc_compare_before_after.py`、`compare_two_runs_qc.py`、`qc_compare_subjects.sh` | 新旧/跨被试对比图 |
 | `eval_dwi2t1_masks.py`、`diag_dwi2t1_geometry.py`、`orient_autofix_dwi2t1.py`、`check_residual_dwi2t1.py` 等 | 诊断工具 |
 
+> 2026-12-06 清理：06c 诊断线（06b/06c/朝向搜索/残留检查等）与 eddy 一次性脚本已移至 `scripts/_archive/`；当前主路线为 **01b（skull-strip 修复 AW）+ `06_dwi_qc_aw.sh`（旧 DWI 方法）**，06c 仅在遇到朝向陷阱 session 时从 `_archive/` 取用。
+
 **文档/报告**
 
 - 本报告：`docs/100308_ses-post5m_fix_report.md`
