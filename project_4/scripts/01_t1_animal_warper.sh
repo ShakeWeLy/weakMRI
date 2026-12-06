@@ -134,3 +134,16 @@ echo "Dice T1-NMT: ${dice}"
 ls ${AW}/*_nsu.nii.gz ${AW}/*_warp2std_nsu.nii.gz ${AW}/*_shft_WARP.nii.gz ${AW}/*composite_linear_to_template.1D
 '
 } 2>&1 | tee "${LOG}"
+
+# T1 on NMT 轮廓线版 QC（青线=模板脑边界；图注 Dice/cap/cover）
+PY="${PY:-/f/MRI/.tmp_ppt_venv/Scripts/python.exe}"
+WARP_SS=$(ls "${AW_BASH}"/*_warp2std_nsu.nii.gz 2>/dev/null | head -1)
+if [ -x "${PY}" ] && [ -n "${WARP_SS}" ] && [ -f "${NMT_BASH}/NMT_v2.1_sym_05mm_brainmask.nii.gz" ]; then
+  "${PY}" "$(win_py_path "${SCRIPT_DIR}/qc_t1_on_nmt_contour.py")" \
+    --warped "$(win_py_path "${WARP_SS}")" \
+    --template "$(win_py_path "${NMT_BASH}/NMT_v2.1_sym_05mm_SS.nii.gz")" \
+    --brainmask "$(win_py_path "${NMT_BASH}/NMT_v2.1_sym_05mm_brainmask.nii.gz")" \
+    --label "${SUBJ} ${SES}" \
+    --out "$(win_py_path "${QC_DIR}/anat_t1_on_nmt_contour.png")" \
+    || echo "WARN: anat_t1_on_nmt_contour 生成失败"
+fi

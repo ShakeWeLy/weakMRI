@@ -34,6 +34,18 @@ fi
 cp -f "${SCRIPT_DIR}/_inner_four_panels.sh" "${QC}/_inner_four_panels.sh"
 docker_afni bash /opt/out/qc/_inner_four_panels.sh
 
+# ---- 2b) T1 on NMT 轮廓线版（青线=模板脑边界；图注 Dice/cap/cover，防"看着还行"错觉）----
+WARP_SS=$(ls "${ANAT_DIR}/${SUBJ}_aw"/*_warp2std_nsu.nii.gz 2>/dev/null | head -1)
+if [ -n "${WARP_SS}" ]; then
+  "${PY}" "$(win_py_path "${SCRIPT_DIR}/qc_t1_on_nmt_contour.py")" \
+    --warped "$(win_py_path "${WARP_SS}")" \
+    --template "$(win_py_path "${NMT_BASH}/NMT_v2.1_sym_05mm_SS.nii.gz")" \
+    --brainmask "$(win_py_path "${NMT_BASH}/NMT_v2.1_sym_05mm_brainmask.nii.gz")" \
+    --label "${SUBJ} ${SES}" \
+    --out "$(win_py_path "${QC}/anat_t1_on_nmt_contour.png")" \
+    || echo "WARN: anat_t1_on_nmt_contour 生成失败"
+fi
+
 echo ""
 echo "四张图（axi/cor/sag 三视角各一套）:"
 echo "  1) T1 on NMT : ${QC}/anat_t1_on_nmt.axi.png"
