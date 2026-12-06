@@ -31,6 +31,7 @@ SUBJ="${SUBJ:-}"
 SES="${SES:-}"
 OUT_ROOT="${OUT_ROOT:-}"   # 空=输出到各 dwi/viz/；否则 $OUT_ROOT/<subj>/<ses>/
 FORCE="${FORCE:-0}"
+AUTO_PACK="${AUTO_PACK:-1}"     # 画图全部完成后自动打包（pack_viz_results.sh）
 LOG="${LOG:-${SRC_ROOT}/viz_batch_$(date +%Y%m%d_%H%M%S).log}"
 SUMMARY="${SUMMARY:-${SRC_ROOT}/viz_batch_summary.csv}"
 
@@ -47,7 +48,9 @@ fi
 
 RUN=()
 if [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
-  RUN=(xvfb-run -a)
+  # 虚拟屏必须 >= 导出窗口，否则截图全黑；软件 GL 更稳
+  RUN=(xvfb-run -a -s "-screen 0 ${WIDTH}x${HEIGHT}x24")
+  export LIBGL_ALWAYS_SOFTWARE=1
 fi
 
 # 每个 dwi 目录选一个 tck：优先 tracks_<N>.tck（N 最大），否则 tracks_view.tck
@@ -64,7 +67,7 @@ while IFS= read -r f; do
   elif [ "${b}" = "tracks_view.tck" ] && [ -z "${BEST_FILE[${d}]:-}" ]; then
     BEST_FILE[${d}]="${f}"
   fi
-done < <(find "${SRC_ROOT}" -type f -path '*/dwi/tracks*.tck' | sort)
+done < <(find -L "${SRC_ROOT}" -type f -path '*/dwi/tracks*.tck' | sort)
 
 if [ "${#BEST_FILE[@]}" -eq 0 ]; then
   echo "ERROR: ${SRC_ROOT} 下没有找到 */dwi/tracks*.tck" >&2
@@ -132,3 +135,9 @@ done
   echo "清单: ${SUMMARY}"
   echo "日志: ${LOG}"
 } | tee -a "${LOG}"
+
+# 画图全部跑完后自动打包
+if [ "${AUTO_PACK}" = "1" ] && [ "${DRY_RUN:-0}" != "1" ]; then
+  echo "---- 自动打包 viz 结果 ----" | tee -a "${LOG}"
+  SRC_ROOT="${SRC_ROOT}" bash "${SCRIPT_DIR}/pack_viz_results.sh" 2>&1 | tee -a "${LOG}"
+fi

@@ -231,6 +231,10 @@ def render_export(pts, starts, lengths, rgb_u8, args, out_dir, prefix, stats):
     pl = pv.Plotter(off_screen=off_screen,
                     window_size=[args.width, args.height],
                     title=f"Whole-brain tractography: {prefix}")
+    try:
+        pl.render_window.SetMultiSamples(args.multisamples)  # MSAA
+    except Exception:
+        pass
     pl.set_background("black")
     pl.add_mesh(poly, scalars="rgb", rgb=True,
                 line_width=args.line_width, opacity=args.opacity)
@@ -246,10 +250,15 @@ def render_export(pts, starts, lengths, rgb_u8, args, out_dir, prefix, stats):
     for view in views:
         set_view(pl, view)
         png = os.path.join(out_dir, f"{prefix}_{view}.png")
-        pl.screenshot(png, window_size=[args.width, args.height],
-                      transparent_background=False)
+        img = pl.screenshot(png, window_size=[args.width, args.height],
+                            transparent_background=False, return_img=True)
         pngs.append(png)
         log(f"  已导出: {png}")
+        # 全黑自检：无头渲染环境（Xvfb/GL）问题最常见
+        if img is not None and int(np.max(img)) == 0:
+            log("  警告: 该 PNG 全黑！多为无头渲染问题，可试："
+                "xvfb-run -a -s \"-screen 0 ${WIDTH}x${HEIGHT}x24\"、"
+                "export LIBGL_ALWAYS_SOFTWARE=1、或加 --multisamples 0")
     stats["timings_s"]["screenshot"] = round(time.perf_counter() - t0, 3)
 
     if args.interactive:
@@ -378,6 +387,8 @@ def parse_args(argv=None):
     p.add_argument("--no-axes", action="store_true", help="隐藏坐标轴")
     p.add_argument("--edl", action="store_true",
                    help="Eye-Dome Lighting（立体感更好，大渲染慢）")
+    p.add_argument("--multisamples", type=int, default=8,
+                   help="MSAA 采样数；无头渲染导出全黑时设为 0")
     args = p.parse_args(argv)
     if args.sample_frac is not None and not (0 < args.sample_frac <= 1):
         p.error("--sample-frac 需在 (0, 1] 内")
