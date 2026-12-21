@@ -343,6 +343,13 @@ step_pp() {
   [ "${DRY_RUN}" = "1" ] && return 0
   cd "${PP}"
   3dcopy -overwrite "${errts}" "${PP}/errts.nii.gz"
+  # GSR：全局信号（脑内平均）从每个体素回归掉 -> errts_gsr。
+  # 全局慢波会把 FC 整体抬高（如 081026/ses-post2p5m mean_r=0.093），
+  # 跨 session 比较绝对相关强度用 *_gsr.netcc。
+  3dAutomask -overwrite -prefix "${PP}/msk.nii.gz" "${PP}/errts.nii.gz"
+  3dmaskave -quiet -mask "${PP}/msk.nii.gz" "${PP}/errts.nii.gz" > "${PP}/gts.1D"
+  3dTproject -overwrite -input "${PP}/errts.nii.gz" -ort "${PP}/gts.1D" -polort 0 \
+    -prefix "${PP}/errts_gsr.nii.gz"
   for ff in CHARM_in_NMT_v2.1_sym_05mm.nii.gz D99_atlas_in_NMT_v2.1_sym_05mm.nii.gz; do
     name="$(basename "${ff}" .nii.gz)"
     3dresample -overwrite -rmode NN -master "${PP}/errts.nii.gz" \
@@ -351,6 +358,9 @@ step_pp() {
     3dNetCorr -overwrite -allow_roi_zeros -push_thru_many_zeros -fish_z \
       -inset "${PP}/errts.nii.gz" -in_rois "${PP}/${SUBJ}_${ses}_epi_${name}.nii.gz" \
       -prefix "${PP}/${SUBJ}_${ses}_${name}"
+    3dNetCorr -overwrite -allow_roi_zeros -push_thru_many_zeros -fish_z \
+      -inset "${PP}/errts_gsr.nii.gz" -in_rois "${PP}/${SUBJ}_${ses}_epi_${name}.nii.gz" \
+      -prefix "${PP}/${SUBJ}_${ses}_${name}_gsr"
   done
 }
 

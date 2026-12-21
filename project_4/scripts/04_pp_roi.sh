@@ -50,6 +50,12 @@ errts=${PP}/errts.nii.gz
 echo "==== 1) 3dcopy errts -> ${errts} ===="
 3dcopy -overwrite "${ERRTS_IN}" "${errts}"
 
+# GSR：全局信号（脑内平均）从每个体素回归掉 -> errts_gsr（跨 session 比较 FC 用）
+3dAutomask -overwrite -prefix ${PP}/msk.nii.gz "${errts}" >& ${PP}/log_automask.txt
+3dmaskave -quiet -mask ${PP}/msk.nii.gz "${errts}" > ${PP}/gts.1D
+3dTproject -overwrite -input "${errts}" -ort ${PP}/gts.1D -polort 0 \
+  -prefix ${PP}/errts_gsr.nii.gz >& ${PP}/log_tproject.txt
+
 atlases=(
   ${NMT}/CHARM_in_NMT_v2.1_sym_05mm.nii.gz
   ${NMT}/D99_atlas_in_NMT_v2.1_sym_05mm.nii.gz
@@ -80,6 +86,13 @@ for ff in "${atlases[@]}"; do
     -inset   "${errts}" \
     -in_rois "${epi_atl}" \
     -prefix  "${onet}"
+
+  3dNetCorr -overwrite \
+    -allow_roi_zeros -push_thru_many_zeros \
+    -fish_z \
+    -inset   ${PP}/errts_gsr.nii.gz \
+    -in_rois "${epi_atl}" \
+    -prefix  "${onet}_gsr"
 
   echo "==== 3) fat_mat2d_plot (bricks 0..${nvi}) ===="
   for ii in $(seq 0 "${nvi}"); do
