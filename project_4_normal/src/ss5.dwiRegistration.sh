@@ -16,6 +16,8 @@ for f in mean_b0 fa md mask; do reorient "${DWI}/$f.nii.gz" "${f}_reor.nii.gz"; 
 afni 3dcalc -overwrite -a mask_reor.nii.gz -expr 'step(a-0.5)' -prefix mask_reor.nii.gz
 
 log "2) b0 → T1"
+# 100308/post5m：T1 与 DWI 头位差 ~15°（yaw −14°），-maxrot 90 + automask 权重单趟即可吸收，
+# 不再需要旧 06c 的多趟+朝向搜索（实测 dwi_dice 0.889，正常 session 0.88）
 afni 3dAllineate -overwrite -base t1.nii.gz -source mean_b0_reor.nii.gz \
   -prefix mean_b0_in_t1.nii.gz -1Dmatrix_save dwi2t1.aff12.1D \
   -cost lpc+ZZ -warp affine_general -cmass -twopass -twoblur 3 -fineblur 1 \

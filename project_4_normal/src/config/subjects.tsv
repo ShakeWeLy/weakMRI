@@ -3,7 +3,11 @@ subject	session	group	raw_dicom
 00238	ses-pre	MPTP	
 00265	ses-pre	MPTP	
 081026	ses-pre	PINK	
-081026	ses-post2p5m	PINK	
+081026	ses-post1m	PINK	
+081026	ses-post2p5m	PINK	M-081026_PID-20241227-gyl-GXY_143745
+081026	ses-post5m	PINK	
+081026	ses-post6m	PINK	
+081026	ses-post9m	PINK	
 100308	ses-pre	PINK	
 100308	ses-post1m	PINK	
 100308	ses-post2p5m	PINK	

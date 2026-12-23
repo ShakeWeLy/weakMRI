@@ -41,6 +41,8 @@ else
 fi
 d=$(aw_dice); log "Dice(T1→NMT)=${d}"
 
+# 异常 session 兜底（不按 ID 写死，按 Dice 自动触发）：
+#   100308/ses-post5m 的 AW 掩膜含头皮，Dice 0.766 → 走此分支 → 0.915；正常 session（如 150222/pre 0.930）不进入
 if awk -v d="$d" -v m="${AW_MIN_DICE}" 'BEGIN{exit !(d<m)}'; then
   log "3) Dice<${AW_MIN_DICE}：3dSkullStrip 预剥颅后重跑"
   afni 3dSkullStrip -overwrite -input "${W}/T1_LPI.nii.gz" -prefix "${W}/ss.nii.gz" -orig_vol -ld 30

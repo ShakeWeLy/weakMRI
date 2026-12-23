@@ -2,6 +2,9 @@
 # ss3：ROI 功能连接（3dNetCorr），原样 + GSR 两套
 #   SUBJ=100308 SES=ses-pre bash ss3.funcConnectivity.sh
 # GSR：全局慢波会整体抬高 FC，跨 session 比较绝对强度时用 *_gsr。
+# 两个 FC 异常 session 不在这里写死，所有 session 都同时出 raw 与 GSR：
+#   081026/ses-post2p5m（高秩慢波，mean_r 0.076）、100308/ses-pre（低秩单模态，0.150）
+#   → GSR 后降到 ~0.01–0.02；ss8 用 fc_mean_raw>0.08 标出这类 session，分析时用 *_gsr 版
 source "$(dirname "$0")/config/parameters.sh"
 
 ERRTS=$(ls "${FUNC}"/rest.results/errts.*+tlrc.HEAD 2>/dev/null | head -1)

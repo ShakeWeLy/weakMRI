@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE / "utils"))
 from parse_netcc import gsr_from_cc, mean_offdiag, read_netcc  # noqa: E402
 
 FLAGS = {"anat_dice": (0.85, "<"), "dwi_dice": (0.75, "<"), "fa_nmt_cover": (50, "<"),
-         "censor_pct": (30, ">"), "fc_mean_raw": (0.08, ">")}
+         "censor_pct": (30, ">"), "fc_mean_raw": (0.06, ">")}
 
 
 def num(path):

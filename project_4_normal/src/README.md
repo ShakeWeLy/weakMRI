@@ -5,6 +5,9 @@ BIDS → T1→NMT → 静息态 FC → DWI/CSD → 追踪 → SC → QC → 分�
 
 - **ss1**：AW 后 anat_dice < 0.85 时自动 `3dSkullStrip` 预剥颅重跑，保留 Dice 更高的一次
 - **ss5**：b0→T1 用 `3dAutomask` 权重，单趟 lpc+ZZ 仿射（实测已足够，不需要多趟朝向搜索）
+- **ss3/ss8**：每个 session 都同时出 raw 和 GSR 两版 FC；ss8 用 `fc_mean_raw>0.06` 标出全局伪影 session（081026/post2p5m、100308/pre）
+
+以上都**不按个体 ID 写死**，全部按 QC 指标自动触发，新数据遇到同类问题时会走同样的流程。
 
 ## 结构
 
@@ -68,4 +71,4 @@ FORCE=1 SUBJ=... SES=... bash ss5.dwiRegistration.sh  # 已完成的步骤强制
 | dwi_dice | < 0.75 | b0→T1 配准失败 |
 | fa_nmt_cover | < 50 % | DWI→NMT 变换链错误 |
 | censor_pct | > 30 % | 头动删帧过多 |
-| fc_mean_raw | > 0.08 | 全局信号偏强，结论优先看 GSR 版 |
+| fc_mean_raw | > 0.06 | 全局伪影（081026/post2p5m 0.076、100308/pre 0.150），用 GSR 版 |
