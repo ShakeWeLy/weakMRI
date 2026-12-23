@@ -1,0 +1,6 @@
+name	file	levels	use
+NMT	NMT_v2.1_sym_05mm_SS.nii.gz	-	template
+NMT_MASK	NMT_v2.1_sym_05mm_brainmask.nii.gz	-	template
+SEG	NMT_v2.1_sym_05mm_segmentation.nii.gz	-	tissue
+CHARM	CHARM_in_NMT_v2.1_sym_05mm.nii.gz	0-5	fc,sc
+D99	D99_atlas_in_NMT_v2.1_sym_05mm.nii.gz	0	fc,sc

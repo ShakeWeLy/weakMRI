@@ -106,6 +106,8 @@ def main() -> None:
     ap.add_argument("--thr", type=float, default=0.02, help="warped 二值化阈值")
     ap.add_argument("--nslices", default="6,4,4", help="axi,cor,sag 切面数")
     ap.add_argument("--height", type=int, default=170)
+    ap.add_argument("--plain", action="store_true",
+                    help="不画模板脑轮廓线、不写图注（对照用）")
     args = ap.parse_args()
 
     w_img = _load3d(args.warped)
@@ -123,7 +125,7 @@ def main() -> None:
     cap = 2.0 * na / (na + nb) if (na + nb) else 0.0   # 完全落入时的上限
     cover = ov / nb if nb else 0.0
 
-    edge = bm & ~binary_erosion(bm, iterations=1)
+    edge = None if args.plain else (bm & ~binary_erosion(bm, iterations=1))
 
     n_axi, n_cor, n_sag = (int(x) for x in args.nslices.split(","))
     bb = np.array(np.nonzero(bm))
@@ -144,13 +146,14 @@ def main() -> None:
 
     title = args.label or Path(args.warped).name
     draw.text((pad, 6), title, fill=(255, 255, 255), font=f1)
-    draw.text(
-        (pad, 26),
-        "Dice=%.4f   cap=%.4f (perfect-containment max)   cover=%.1f%%   "
-        "warped=%.1f cm3 / template brain=%.1f cm3" % (dice, cap, 100 * cover, na * vvox, nb * vvox),
-        fill=(255, 220, 120),
-        font=f2,
-    )
+    if not args.plain:
+        draw.text(
+            (pad, 26),
+            "Dice=%.4f   cap=%.4f (perfect-containment max)   cover=%.1f%%   "
+            "warped=%.1f cm3 / template brain=%.1f cm3" % (dice, cap, 100 * cover, na * vvox, nb * vvox),
+            fill=(255, 220, 120),
+            font=f2,
+        )
 
     y = pad + title_h
     for (axis_lab, r) in zip(("axi", "cor", "sag"), rows):
